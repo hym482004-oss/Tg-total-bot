@@ -1,0 +1,108 @@
+{
+  "name": "tg-total-bot",
+  "version": "1.0.0",
+  "description": "Telegram total bot (GitHub + Railway) - keyword detect + betting total calculator",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "telegraf": "^4.16.3"
+  <= 0) continue;
+
+    let cost = 0;
+    if (baseAmount) cost += count * baseAmount;
+    if (rAmount) cost += count * rAmount;
+    if (rOnly) cost += count * rOnly;
+
+    total += cost;
+  }
+
+  return { total };
+}
+
+function calcCashback(total, percent) {
+  const cashback = Math.round((total * percent) / 100);
+  const net = total - cashback;
+  return { cashback, net };
+}
+
+async function mentionOwnerAndAdmins(ctx) {
+  const chatId = ctx.chat?.id;
+  if (!chatId) return "";
+
+  let admins;
+  try {
+    admins = await ctx.getChatAdministrators();
+  } catch {
+    admins = await ctx.telegram.getChatAdministrators(chatId);
+  }
+
+  const targets = (admins || []).filter((a) => a.status === "creator" || a.status === "administrator");
+  const parts = targets.slice(0, 10).map((a) => {
+    const u = a.user;
+    if (u.username) return "@" + u.username;
+    const name = [u.first_name, u.last_name].filter(Boolean).join(" ");
+    return `<a href="tg://user?id=${u.id}">${name}</a>`;
+  });
+  return parts.join(" ");
+}
+
+// =========================
+// Bot
+// =========================
+const bot = new Telegraf(BOT_TOKEN);
+
+bot.on("text", async (ctx) => {
+  const text = ctx.message?.text || "";
+
+  const providers = detectProviders(text);
+  if (providers.length === 0) return; // keyword မပါတာဆို မပြန်
+
+  // Provider ၂မျိုး以上 ပါရင် admin/owner ကို mention ပြီး စစ်ခိုင်း
+  if (providers.length >= 2) {
+    const mention = await mentionOwnerAndAdmins(ctx);
+    const reply = `${mention}\nဒါလေးလာစစ်ပေးပါရှင့်`;
+    return ctx.reply(reply, { parse_mode: "HTML", disable_web_page_preview: true });
+  }
+
+  const provider = providers[0];
+  const percent = providerPercent(provider);
+
+  const { total } = calculateTotal(text);
+  if (!total || total <= 0) return;
+
+  const { cashback, net } = calcCashback(total, percent);
+
+  const name = ctx.from?.first_name || "User";
+  const reply =
+    `👤 ${name}\n` +
+    `--------------------\n` +
+    `စုစုပေါင်း = ${total.toLocaleString()} ကျပ်\n` +
+    `${percent}% Cashback = ${cashback.toLocaleString()} ကျပ်\n` +
+    `--------------------\n` +
+    `လက်ခံရမည့်ငွေ = ${net.toLocaleString()} ကျပ်\n` +
+    `--------------------\n` +
+    `ကံကောင်းပါစေ`;
+
+  return ctx.reply(reply);
+});
+
+// =========================
+// Webhook server (Railway)
+// =========================
+const app = express();
+app.use(express.json());
+app.get("/", (_req, res) => res.status(200).send("OK"));
+app.use(bot.webhookCallback(WEBHOOK_PATH));
+
+app.listen(PORT, async () => {
+  const url = `${WEBHOOK_URL}${WEBHOOK_PATH}`;
+  await bot.telegram.setWebhook(url);
+  console.log("Webhook set:", url);
+  console.log("Listening on port:", PORT);
+});
